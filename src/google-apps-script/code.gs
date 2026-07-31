@@ -133,6 +133,9 @@ function doPost(e) {
       case "updateWafacash":
         return handleUpdateWafacash(body);
 
+      case "createWafacashOfficialDossier":
+        return handleCreateWafacashOfficialDossier(body);
+
       case "createWePayPro":
         return handleCreateWePayPro(body);
 
@@ -748,6 +751,16 @@ function handleCreateWafacash(body) {
 
   const wafacashId = generateWafacashId();
 
+  // Added for the 2-step Wafacash flow — the official dossier (Step 2) is
+  // stored in a separate spreadsheet, but these are also kept as trailing,
+  // non-required columns on the existing Wafacash sheet so Step 1 alone
+  // already carries them. Non-required server-side so a stale cached
+  // frontend that doesn't send them yet can never break this handler.
+  const secteurActivite = String(body.secteurActivite || "");
+  const operateur = String(body.operateur || "");
+  const ville = String(body.ville || "");
+  const cin = String(body.cin || "");
+
   Logger.log("before upload files: " + (Date.now() - start));
 
   const cinRecto = uploadBase64File(folder, body.cinRecto, wafacashId, buildFileLabel("cin_recto", body.nom, body.prenom));
@@ -768,6 +781,10 @@ function handleCreateWafacash(body) {
     ensureColumnExists(sheet, "operation_id", "created_by_username");
     ensureColumnExists(sheet, "status", "photo_local_url");
     ensureColumnExists(sheet, "first_recharge", "status");
+    ensureColumnExists(sheet, "secteur_activite", "operation_id");
+    ensureColumnExists(sheet, "operateur", "secteur_activite");
+    ensureColumnExists(sheet, "ville", "operateur");
+    ensureColumnExists(sheet, "cin", "ville");
 
     sheet.appendRow([
       new Date(),
@@ -787,6 +804,10 @@ function handleCreateWafacash(body) {
       userId,
       body.userName,
       operationId,
+      secteurActivite,
+      operateur,
+      ville,
+      cin,
     ]);
 
     lastRow = sheet.getLastRow();
@@ -842,7 +863,11 @@ function handleCreateWafacash(body) {
     longitude: longitude,
     localisation_link: localisationLink,
     wafacash_status: "inactive",
-    first_recharge: ""
+    first_recharge: "",
+    secteur_activite: secteurActivite,
+    operateur: operateur,
+    ville: ville,
+    cin: cin
   });
 
   Logger.log("after backup: " + (Date.now() - start));
@@ -853,6 +878,9 @@ function handleCreateWafacash(body) {
     message: "Le formulaire Wafacash a été enregistré avec succès",
     wafacash_id: wafacashId,
     operation_id: operationId,
+    cin_recto_url: cinRecto.url,
+    cin_verso_url: cinVerso.url,
+    photo_local_url: photoLocal.url,
   });
 }
 
@@ -874,6 +902,10 @@ function handleGetWafacash(body) {
   ensureWafacashPhotoLocalColumn(sheet);
   ensureColumnExists(sheet, "status", "photo_local_url");
   ensureColumnExists(sheet, "first_recharge", "status");
+  ensureColumnExists(sheet, "secteur_activite", "operation_id");
+  ensureColumnExists(sheet, "operateur", "secteur_activite");
+  ensureColumnExists(sheet, "ville", "operateur");
+  ensureColumnExists(sheet, "cin", "ville");
 
   const values = sheet.getDataRange().getValues();
 
@@ -910,6 +942,10 @@ function handleGetWafacash(body) {
       created_by_user_id: w.created_by_user_id || "",
       created_by_username: w.created_by_username || "",
       operation_id: w.operation_id || "",
+      secteur_activite: w.secteur_activite || "",
+      operateur: w.operateur || "",
+      ville: w.ville || "",
+      cin: w.cin || "",
     }));
 
   return jsonResponse({ success: true, wafacash });
@@ -982,6 +1018,144 @@ function handleUpdateWafacash(body) {
   });
 
   return jsonResponse({ success: true, message: "Wafacash mis à jour avec succès" });
+}
+
+// ============================================================================
+// Wafacash official dossier (Step 2) — a separate spreadsheet matching the
+// company's own "TPE Personne Phisique" template. Step 1 (handleCreateWafacash
+// above) is completely unaffected: this is a distinct action writing to a
+// distinct spreadsheet, only ever triggered by an explicit commercial
+// confirmation after reviewing OCR-assisted, editable fields client-side.
+// ============================================================================
+
+const WAFACASH_OFFICIAL_SPREADSHEET_ID = "1c--ya9Vesp-4QX5oSK6kYFv6L4m-baVLvobuv4rJqLE";
+const WAFACASH_OFFICIAL_SHEET_NAME = "TPE Personne Phisique";
+
+function getWafacashOfficialSpreadsheet() {
+  return SpreadsheetApp.openById(WAFACASH_OFFICIAL_SPREADSHEET_ID);
+}
+
+function getOfficialWafacashSheet() {
+  const spreadsheet = getWafacashOfficialSpreadsheet();
+  const sheet = spreadsheet.getSheetByName(WAFACASH_OFFICIAL_SHEET_NAME);
+  if (!sheet) {
+    throw new Error("Official Wafacash sheet not found");
+  }
+  return sheet;
+}
+
+// Scans the raw header row and returns the FIRST matching column index.
+// Deliberately not getSheetColumnMap: that helper overwrites on duplicate
+// headers (last one wins), which would silently mis-target the official
+// template's two "Nationalité" columns. Only the first occurrence is ever
+// written; the second is intentionally left blank.
+function getFirstColumnIndexByHeader(sheet, headerName) {
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  for (let i = 0; i < headers.length; i++) {
+    if (String(headers[i]).trim() === headerName) return i + 1;
+  }
+  return 0;
+}
+
+function handleCreateWafacashOfficialDossier(body) {
+  const userId = String(body.userId || "").trim();
+  if (!userId) {
+    return jsonResponse({ success: false, message: "userId is required" });
+  }
+
+  const wafacashId = String(body.wafacash_id || "").trim();
+  if (!wafacashId) {
+    return jsonResponse({ success: false, message: "wafacash_id is required" });
+  }
+
+  let sheet;
+  try {
+    sheet = getOfficialWafacashSheet(); // throws if tab renamed/missing — never auto-created
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err.message || err) });
+  }
+
+  // Values match the official "TPE Personne Phisique" template's exact
+  // headers (from its "Champ" column). Fields with no source in our forms
+  // (Patente, ICE, Adresse courrier, Code postal, RIB 1, Email) are left
+  // blank rather than guessed. Nothing here touches columns outside this
+  // exact header list — the template layout is never altered.
+  const pairs = [
+    ["Type commerçant", "TPE"],
+    ["Raison sociale", "Personne Physique"],
+    ["Secteur Activité", body.secteurActivite || ""],
+    ["Patente", ""],
+    ["Activité", "Commercant"],
+    ["Registre de commerce", "Sans"],
+    ["Centre d'immatr.", "Sans"],
+    ["Adresse du commerce", body.adresseCommerce || ""],
+    ["ICE", ""],
+    ["Taxe professionnelle", "Sans"],
+    ["Identifiant fiscal", "Sans"],
+    ["Adresse courrier", ""],
+    ["Titre", body.titre || "Mr"],
+    ["Date de naissance", body.dateNaissance || ""],
+    ["Nom", body.nom || ""],
+    ["Prénom", body.prenom || ""],
+    ["Tel", body.telephone || ""],
+    ["Operateur", body.operateur || ""],
+    ["Email", ""],
+    ["Ville", body.ville || ""],
+    ["Code postal", ""],
+    ["Lieu de naissance", body.lieuNaissance || ""],
+    ["Nationalité", "MAR"], // first "Nationalité" column only — see note above
+    ["Adresse", body.adresse || ""],
+    ["RIB 1", ""],
+    ["Type pièce (CIN / Passeport / Carte Séjour)", "CIN"],
+    ["N° Pièce d'identité", body.cin || ""],
+    ["Date Expiration", body.dateExpiration || ""],
+  ];
+
+  const row = new Array(sheet.getLastColumn()).fill("");
+  pairs.forEach((pair) => {
+    const idx = getFirstColumnIndexByHeader(sheet, pair[0]);
+    if (idx) row[idx - 1] = pair[1];
+  });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    sheet.appendRow(row);
+  } finally {
+    lock.releaseLock();
+  }
+
+  // Technical link fields (wafacash_id, operation_id, Drive URLs, lat/lng,
+  // created_by info) are NOT written into the official template — it has no
+  // columns for them and must stay identical to the company's own layout.
+  // They're kept here in the backup JSON only, so a specific official-dossier
+  // submission can still be traced back to its Step 1 Wafacash row.
+  appendJsonBackup("wafacash_official", {
+    event: "createWafacashOfficialDossier_success",
+    created_at: formatDate(new Date()),
+    wafacash_id: wafacashId,
+    operation_id: body.operation_id || "",
+    user_id: userId,
+    username: body.userName || "",
+    secteur_activite: body.secteurActivite || "",
+    operateur: body.operateur || "",
+    ville: body.ville || "",
+    cin: body.cin || "",
+    adresse_commerce: body.adresseCommerce || "",
+    titre: body.titre || "",
+    date_naissance: body.dateNaissance || "",
+    lieu_naissance: body.lieuNaissance || "",
+    date_expiration: body.dateExpiration || "",
+    adresse: body.adresse || "",
+    cin_recto_url: body.cin_recto_url || "",
+    cin_verso_url: body.cin_verso_url || "",
+    photo_local_url: body.photo_local_url || "",
+    latitude: body.latitude || "",
+    longitude: body.longitude || "",
+    localisation_link: body.localisationLink || ""
+  });
+
+  return jsonResponse({ success: true, message: "Dossier officiel Wafacash enregistré" });
 }
 
 function handleCreateWePayPro(body) {
@@ -1747,6 +1921,10 @@ function getOrCreateWafacashSheet() {
       "created_by_user_id",
       "created_by_username",
       "operation_id",
+      "secteur_activite",
+      "operateur",
+      "ville",
+      "cin",
     ]);
   }
 

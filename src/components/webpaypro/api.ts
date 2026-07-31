@@ -1,5 +1,5 @@
 // Replace this with your deployed Google Apps Script Web App URL.
-export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycby4m3h7KesJJFM1DW6iNIg3U4OSBvf2jnGuJOo_d5k-Gisb6H-rcthmkDOFaXCux6OscA/exec";
+export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyPOLAegmhXaumTMgl8EvkojmMmoDMep8dKOCuIWzWtysSc7ya57UdlVM39-wCgTGJd/exec";
 
 export type LoggedUser = {
   user_id: string;
@@ -60,6 +60,10 @@ export type WafacashRow = {
   first_recharge: string;
   created_by_user_id: string;
   created_by_username: string;
+  secteur_activite: string;
+  operateur: string;
+  ville: string;
+  cin: string;
 };
 
 /** @deprecated use WafacashRow — kept as a backward-compatible alias. */
@@ -174,10 +178,56 @@ export async function createWafacash(
     cinRecto: FileUpload;
     cinVerso: FileUpload;
     photoLocal: FileUpload;
+    secteurActivite: string;
+    operateur: string;
+    ville: string;
+    cin: string;
+  },
+): Promise<{
+  success: boolean;
+  message?: string;
+  wafacash_id?: string;
+  operation_id?: string;
+  cin_recto_url?: string;
+  cin_verso_url?: string;
+  photo_local_url?: string;
+}> {
+  return callScript({
+    action: "createWafacash",
+    userId: user.user_id,
+    userName: user.username,
+    ...data,
+  });
+}
+
+export async function createWafacashOfficialDossier(
+  user: LoggedUser,
+  data: {
+    wafacash_id: string;
+    operation_id: string;
+    nom: string;
+    prenom: string;
+    telephone: string;
+    secteurActivite: string;
+    operateur: string;
+    ville: string;
+    cin: string;
+    adresseCommerce: string;
+    titre: string;
+    dateNaissance: string;
+    lieuNaissance: string;
+    dateExpiration: string;
+    adresse: string;
+    cin_recto_url: string;
+    cin_verso_url: string;
+    photo_local_url: string;
+    latitude: number;
+    longitude: number;
+    localisationLink: string;
   },
 ): Promise<{ success: boolean; message?: string }> {
   return callScript({
-    action: "createWafacash",
+    action: "createWafacashOfficialDossier",
     userId: user.user_id,
     userName: user.username,
     ...data,
@@ -200,7 +250,7 @@ export async function createCache(
     photoLocal: FileUpload;
   },
 ): Promise<{ success: boolean; message?: string }> {
-  return createWafacash(user, data);
+  return createWafacash(user, { ...data, secteurActivite: "", operateur: "", ville: "", cin: "" });
 }
 
 export async function getWafacash(
