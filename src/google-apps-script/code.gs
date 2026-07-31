@@ -712,6 +712,7 @@ function handleCreateWafacash(body) {
     "prenom",
     "telephone",
     "adresse",
+    "operator",
   ];
 
   requiredFields.forEach((field) => {
@@ -726,6 +727,8 @@ function handleCreateWafacash(body) {
   if (!isValidMoroccanPhone(normalizedTelephone)) {
     throw new Error("Invalid Moroccan phone number");
   }
+
+  const operator = normalizeWafacashOperator(body.operator);
 
   const hasLatitude = body.latitude !== undefined && body.latitude !== null && body.latitude !== "";
   const hasLongitude = body.longitude !== undefined && body.longitude !== null && body.longitude !== "";
@@ -764,6 +767,7 @@ function handleCreateWafacash(body) {
   lock.waitLock(30000);
   try {
     const telephoneColumnIndex = ensureWafacashTelephoneColumn(sheet);
+    ensureColumnExists(sheet, "operator", "telephone");
     ensureWafacashPhotoLocalColumn(sheet);
     ensureColumnExists(sheet, "operation_id", "created_by_username");
     ensureColumnExists(sheet, "status", "photo_local_url");
@@ -775,6 +779,7 @@ function handleCreateWafacash(body) {
       body.nom,
       body.prenom,
       "", // telephone written as text below to preserve leading 0 (same trick as createClient/createAgent)
+      operator,
       body.adresse,
       latitude,
       longitude,
@@ -811,6 +816,7 @@ function handleCreateWafacash(body) {
       prenom: body.prenom,
       telephone: normalizedTelephone,
       adresse: body.adresse,
+      operator: operator,
       cin_recto_url: cinRecto.url,
       cin_verso_url: cinVerso.url,
       photo_local_url: photoLocal.url,
@@ -835,6 +841,7 @@ function handleCreateWafacash(body) {
     prenom: body.prenom,
     telephone: normalizedTelephone,
     adresse: body.adresse,
+    operator: operator,
     cin_recto_url: cinRecto.url,
     cin_verso_url: cinVerso.url,
     photo_local_url: photoLocal.url,
@@ -871,6 +878,7 @@ function handleGetWafacash(body) {
   }
 
   ensureWafacashTelephoneColumn(sheet);
+  ensureColumnExists(sheet, "operator", "telephone");
   ensureWafacashPhotoLocalColumn(sheet);
   ensureColumnExists(sheet, "status", "photo_local_url");
   ensureColumnExists(sheet, "first_recharge", "status");
@@ -899,6 +907,7 @@ function handleGetWafacash(body) {
       prenom: w.prenom || "",
       telephone: w.telephone || "",
       adresse: w.adresse || "",
+      operator: w.operator || "",
       latitude: w.latitude || "",
       longitude: w.longitude || "",
       localisation_link: w.localisation_link || "",
@@ -1550,6 +1559,18 @@ function normalizeWafacashStatusForDisplay(value) {
   return WAFACASH_ALLOWED_STATUSES.indexOf(status) !== -1 ? status : "inactive";
 }
 
+const WAFACASH_ALLOWED_OPERATORS = ["IAM", "INWI", "ORANGE"];
+
+// Throws on a missing/invalid operator; used by handleCreateWafacash to
+// validate caller input (mirrors normalizeWafacashStatus).
+function normalizeWafacashOperator(value) {
+  var operator = String(value || "").trim().toUpperCase();
+  if (WAFACASH_ALLOWED_OPERATORS.indexOf(operator) === -1) {
+    throw new Error("Invalid Wafacash operator");
+  }
+  return operator;
+}
+
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
 }
@@ -1735,6 +1756,7 @@ function getOrCreateWafacashSheet() {
       "nom",
       "prenom",
       "telephone",
+      "operator",
       "adresse",
       "latitude",
       "longitude",

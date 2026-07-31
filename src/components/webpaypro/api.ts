@@ -1,5 +1,5 @@
 // Replace this with your deployed Google Apps Script Web App URL.
-export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycby4m3h7KesJJFM1DW6iNIg3U4OSBvf2jnGuJOo_d5k-Gisb6H-rcthmkDOFaXCux6OscA/exec";
+export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxTNjUIJVtC4JIrghqDdLsKP7InogQQbenTWkboSqTAzGfUlP9uYFeHkdj9yqX9tJ053w/exec";
 
 export type LoggedUser = {
   user_id: string;
@@ -50,6 +50,7 @@ export type WafacashRow = {
   prenom: string;
   telephone: string;
   adresse: string;
+  operator: string;
   latitude: string;
   longitude: string;
   localisation_link: string;
@@ -168,6 +169,7 @@ export async function createWafacash(
     prenom: string;
     telephone: string;
     adresse: string;
+    operator: string;
     latitude: number;
     longitude: number;
     localisationLink: string;
@@ -192,6 +194,7 @@ export async function createCache(
     prenom: string;
     telephone: string;
     adresse: string;
+    operator: string;
     latitude: number;
     longitude: number;
     localisationLink: string;
