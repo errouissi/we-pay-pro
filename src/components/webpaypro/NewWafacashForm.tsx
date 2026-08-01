@@ -14,6 +14,7 @@ type FormState = {
   prenom: string;
   telephone: string;
   adresse: string;
+  operator: string;
   latitude: number | null;
   longitude: number | null;
   localisationLink: string;
@@ -27,6 +28,7 @@ const empty: FormState = {
   prenom: "",
   telephone: "",
   adresse: "",
+  operator: "",
   latitude: null,
   longitude: null,
   localisationLink: "",
@@ -89,6 +91,10 @@ export function NewWafacashForm({ user }: Props) {
       });
       return;
     }
+    if (!form.operator) {
+      setFeedback({ type: "error", msg: "Veuillez sélectionner un opérateur." });
+      return;
+    }
     if (form.latitude == null || form.longitude == null || !form.localisationLink) {
       setFeedback({
         type: "error",
@@ -125,6 +131,7 @@ export function NewWafacashForm({ user }: Props) {
         prenom: form.prenom,
         telephone: normalizeMoroccanPhone(form.telephone),
         adresse: form.adresse,
+        operator: form.operator,
         latitude: form.latitude!,
         longitude: form.longitude!,
         localisationLink: form.localisationLink,
@@ -205,6 +212,23 @@ export function NewWafacashForm({ user }: Props) {
               onChange={(e) => setField("telephone", e.target.value)}
               className={inputCls}
             />
+          </div>
+          <div>
+            <label className={labelCls}>
+              <span>Opérateur <span className="text-[#2F9E32]">*</span></span>
+              <span dir="rtl" className="text-xs font-normal text-[#00562B]/70">المشغل</span>
+            </label>
+            <select
+              required
+              value={form.operator}
+              onChange={(e) => setField("operator", e.target.value)}
+              className={inputCls}
+            >
+              <option value="" disabled>Sélectionner un opérateur</option>
+              <option value="INWI">INWI</option>
+              <option value="ORANGE">ORANGE</option>
+              <option value="IAM">IAM</option>
+            </select>
           </div>
           <div className="sm:col-span-2">
             <label className={labelCls}>
