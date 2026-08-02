@@ -708,9 +708,16 @@ function handleCreateWafacash(body) {
   const requiredFields = [
     "userId",
     "userName",
+    "titre",
     "nom",
     "prenom",
+    "cinNumber",
+    "dateNaissance",
+    "lieuNaissance",
+    "adresseCin",
+    "dateExpirationCin",
     "telephone",
+    "ville",
     "adresse",
     "operator",
   ];
@@ -729,6 +736,10 @@ function handleCreateWafacash(body) {
   }
 
   const operator = normalizeWafacashOperator(body.operator);
+  const titre = normalizeWafacashTitre(body.titre);
+
+  const normalizedDateNaissance = normalizeDateDdMmYyyySlashes(body.dateNaissance, "date_naissance");
+  const normalizedDateExpirationCin = normalizeDateDdMmYyyySlashes(body.dateExpirationCin, "date_expiration_cin");
 
   const hasLatitude = body.latitude !== undefined && body.latitude !== null && body.latitude !== "";
   const hasLongitude = body.longitude !== undefined && body.longitude !== null && body.longitude !== "";
@@ -766,20 +777,43 @@ function handleCreateWafacash(body) {
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    const telephoneColumnIndex = ensureWafacashTelephoneColumn(sheet);
+    // Inserted first, anchored on "wafacash_id" (always stable at column 2):
+    // must run before the cin_number/date_naissance/date_expiration_cin
+    // inserts below, since those anchor on "prenom" via a fresh lookup each
+    // time and would otherwise capture stale indices once titre lands to
+    // their left.
+    ensureColumnExists(sheet, "titre", "wafacash_id");
+    ensureWafacashTelephoneColumn(sheet);
     ensureColumnExists(sheet, "operator", "telephone");
+    ensureColumnExists(sheet, "ville", "operator");
     ensureWafacashPhotoLocalColumn(sheet);
     ensureColumnExists(sheet, "operation_id", "created_by_username");
     ensureColumnExists(sheet, "status", "photo_local_url");
     ensureColumnExists(sheet, "first_recharge", "status");
+    ensureColumnExists(sheet, "cin_number", "prenom");
+    const dateNaissanceColumnIndex = ensureColumnExists(sheet, "date_naissance", "cin_number");
+    ensureColumnExists(sheet, "lieu_naissance", "date_naissance");
+    ensureColumnExists(sheet, "adresse_cin", "lieu_naissance");
+    const dateExpirationCinColumnIndex = ensureColumnExists(sheet, "date_expiration_cin", "adresse_cin");
+    // Looked up fresh (not from ensureWafacashTelephoneColumn's return value)
+    // because the cin_number..date_expiration_cin inserts above land to the
+    // left of "telephone" and shift its real column index.
+    const telephoneColumnIndex = getSheetColumnMap(sheet).telephone;
 
     sheet.appendRow([
       new Date(),
       wafacashId,
+      titre,
       body.nom,
       body.prenom,
+      body.cinNumber,
+      "", // date_naissance written as text below — a "dd/MM/yyyy" string gets auto-converted to a Date by Sheets otherwise, same trick as telephone
+      body.lieuNaissance,
+      body.adresseCin,
+      "", // date_expiration_cin written as text below, same reason as date_naissance
       "", // telephone written as text below to preserve leading 0 (same trick as createClient/createAgent)
       operator,
+      body.ville,
       body.adresse,
       latitude,
       longitude,
@@ -801,6 +835,16 @@ function handleCreateWafacash(body) {
       .setNumberFormat("@")
       .setValue("'" + normalizedTelephone);
 
+    sheet
+      .getRange(lastRow, dateNaissanceColumnIndex)
+      .setNumberFormat("@")
+      .setValue("'" + normalizedDateNaissance);
+
+    sheet
+      .getRange(lastRow, dateExpirationCinColumnIndex)
+      .setNumberFormat("@")
+      .setValue("'" + normalizedDateExpirationCin);
+
     Logger.log("after sheet append: " + (Date.now() - start));
     logSheetWrite(operationId, sheet, lastRow, "wafacash_id", wafacashId);
   } catch (sheetError) {
@@ -812,9 +856,16 @@ function handleCreateWafacash(body) {
       error_message: String(sheetError.message || sheetError),
       user_id: userId,
       username: body.userName,
+      titre: titre,
       nom: body.nom,
       prenom: body.prenom,
+      cin_number: body.cinNumber,
+      date_naissance: normalizedDateNaissance,
+      lieu_naissance: body.lieuNaissance,
+      adresse_cin: body.adresseCin,
+      date_expiration_cin: normalizedDateExpirationCin,
       telephone: normalizedTelephone,
+      ville: body.ville,
       adresse: body.adresse,
       operator: operator,
       cin_recto_url: cinRecto.url,
@@ -837,9 +888,16 @@ function handleCreateWafacash(body) {
     operation_id: operationId,
     user_id: userId,
     username: body.userName,
+    titre: titre,
     nom: body.nom,
     prenom: body.prenom,
+    cin_number: body.cinNumber,
+    date_naissance: normalizedDateNaissance,
+    lieu_naissance: body.lieuNaissance,
+    adresse_cin: body.adresseCin,
+    date_expiration_cin: normalizedDateExpirationCin,
     telephone: normalizedTelephone,
+    ville: body.ville,
     adresse: body.adresse,
     operator: operator,
     cin_recto_url: cinRecto.url,
@@ -853,6 +911,40 @@ function handleCreateWafacash(body) {
   });
 
   Logger.log("after backup: " + (Date.now() - start));
+
+  // ---- Official ("TPE Personne Phisique" / Integra) export ----
+  // Runs only after the internal save and backup above are fully committed.
+  // Wrapped so that nothing here — the export itself, or even failing to
+  // record its own outcome — can ever turn this into an error response;
+  // internal Wafacash creation is already done and is the source of truth.
+  try {
+    var officialExportStatus = "failed";
+    var officialExportError = "";
+    try {
+      exportWafacashToOfficialSheet(wafacashId, {
+        titre: titre,
+        nom: body.nom,
+        prenom: body.prenom,
+        cinNumber: body.cinNumber,
+        dateNaissance: normalizedDateNaissance,
+        lieuNaissance: body.lieuNaissance,
+        adresseCin: body.adresseCin,
+        dateExpirationCin: normalizedDateExpirationCin,
+        telephone: normalizedTelephone,
+        operator: operator,
+        ville: body.ville,
+        adresse: body.adresse,
+      });
+      officialExportStatus = "success";
+    } catch (exportError) {
+      officialExportError = String(exportError.message || exportError);
+      Logger.log("official export failed — operation_id=" + operationId + " error=" + officialExportError);
+    }
+    markOfficialExportResult(sheet, lastRow, officialExportStatus, officialExportError);
+  } catch (markError) {
+    Logger.log("failed to mark official export result — operation_id=" + operationId + " error=" + String(markError.message || markError));
+  }
+
   Logger.log("createWafacash done: " + (Date.now() - start));
 
   return jsonResponse({
@@ -877,11 +969,18 @@ function handleGetWafacash(body) {
     return jsonResponse({ success: true, wafacash: [] });
   }
 
+  ensureColumnExists(sheet, "titre", "wafacash_id");
   ensureWafacashTelephoneColumn(sheet);
   ensureColumnExists(sheet, "operator", "telephone");
+  ensureColumnExists(sheet, "ville", "operator");
   ensureWafacashPhotoLocalColumn(sheet);
   ensureColumnExists(sheet, "status", "photo_local_url");
   ensureColumnExists(sheet, "first_recharge", "status");
+  ensureColumnExists(sheet, "cin_number", "prenom");
+  ensureColumnExists(sheet, "date_naissance", "cin_number");
+  ensureColumnExists(sheet, "lieu_naissance", "date_naissance");
+  ensureColumnExists(sheet, "adresse_cin", "lieu_naissance");
+  ensureColumnExists(sheet, "date_expiration_cin", "adresse_cin");
 
   const values = sheet.getDataRange().getValues();
 
@@ -903,9 +1002,16 @@ function handleGetWafacash(body) {
     .map((w) => ({
       created_at: formatDate(w.created_at),
       wafacash_id: w.wafacash_id || "",
+      titre: w.titre || "",
       nom: w.nom || "",
       prenom: w.prenom || "",
+      cin_number: w.cin_number || "",
+      date_naissance: w.date_naissance || "",
+      lieu_naissance: w.lieu_naissance || "",
+      adresse_cin: w.adresse_cin || "",
+      date_expiration_cin: w.date_expiration_cin || "",
       telephone: w.telephone || "",
+      ville: w.ville || "",
       adresse: w.adresse || "",
       operator: w.operator || "",
       latitude: w.latitude || "",
@@ -1571,6 +1677,331 @@ function normalizeWafacashOperator(value) {
   return operator;
 }
 
+const WAFACASH_ALLOWED_TITRES = ["Mr", "Ms"];
+
+// Throws on a missing/invalid titre; used by handleCreateWafacash to
+// validate caller input (mirrors normalizeWafacashOperator). Case-sensitive
+// on purpose — these are exact display values, not normalized codes like
+// the Wafacash operator.
+function normalizeWafacashTitre(value) {
+  var titre = String(value || "").trim();
+  if (WAFACASH_ALLOWED_TITRES.indexOf(titre) === -1) {
+    throw new Error("Invalid Wafacash titre");
+  }
+  return titre;
+}
+
+// Normalizes a Wafacash CIN date (date_naissance / date_expiration_cin) to a
+// strict "dd/MM/yyyy" text string. Accepts dd/MM/yyyy, d/M/yyyy, dd.MM.yyyy,
+// d.M.yyyy, dd-MM-yyyy, d-M-yyyy, ddMMyyyy, and the native <input type="date">
+// value yyyy-MM-dd. Throws on anything that isn't a real calendar date,
+// matching the throw-based validation style used elsewhere in this handler
+// (invalid phone, invalid operator, etc.).
+function normalizeDateDdMmYyyySlashes(value, fieldName) {
+  var raw = String(value || "").trim();
+  if (!raw) {
+    throw new Error(`${fieldName} is required`);
+  }
+
+  var day, month, year;
+
+  if (/^\d{8}$/.test(raw)) {
+    day = raw.slice(0, 2);
+    month = raw.slice(2, 4);
+    year = raw.slice(4, 8);
+  } else {
+    var isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/); // yyyy-MM-dd
+    var dmyMatch = raw.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/); // d/M/yyyy, d.M.yyyy, d-M-yyyy
+
+    if (isoMatch) {
+      year = isoMatch[1];
+      month = isoMatch[2];
+      day = isoMatch[3];
+    } else if (dmyMatch) {
+      day = dmyMatch[1];
+      month = dmyMatch[2];
+      year = dmyMatch[3];
+    } else {
+      throw new Error(`${fieldName} has an invalid date format`);
+    }
+  }
+
+  day = day.length === 1 ? "0" + day : day;
+  month = month.length === 1 ? "0" + month : month;
+
+  var dayNum = Number(day);
+  var monthNum = Number(month);
+  var yearNum = Number(year);
+
+  var check = new Date(yearNum, monthNum - 1, dayNum);
+  var isRealDate =
+    check.getFullYear() === yearNum &&
+    check.getMonth() === monthNum - 1 &&
+    check.getDate() === dayNum;
+
+  if (!isRealDate || yearNum < 1900 || yearNum > 2099) {
+    throw new Error(`${fieldName} is not a valid date`);
+  }
+
+  return day + "/" + month + "/" + year;
+}
+
+// ============================================================================
+// Official Wafacash export ("TPE Personne Phisique" tab, Integra-bound sheet)
+// ============================================================================
+// This is a different physical spreadsheet from SPREADSHEET_ID. The target
+// tab is a field-specification sheet (Champ in column A, spec/validation
+// info in B-E) — real per-record data is never appended as a row or a new
+// tab; each successful export claims the next empty column starting at F
+// and writes one value per matching label row.
+const OFFICIAL_SPREADSHEET_ID = "1ukL3zQD562rtCNePSErfgN6jDZHEskJv";
+const OFFICIAL_TPE_SHEET_NAME = "TPE Personne Phisique";
+const OFFICIAL_EXPORT_START_COLUMN = 6; // column F — the former example columns (F/G) have been removed, so real exports now start here
+
+// Presence of a value in any one of these rows is enough to say a column is
+// already used by a prior export; used to find the next free column.
+const OFFICIAL_EXPORT_ANCHOR_LABELS = ["Type commerçant", "Nom", "Prénom", "Tel", "N° Pièce d'identité"];
+
+// Written with the apostrophe + "@" text-forcing trick (same as internal
+// telephone/date columns) so Sheets never auto-converts a dd/MM/yyyy date
+// string or a leading-zero phone/ID number into a number or an actual Date.
+const OFFICIAL_EXPORT_TEXT_LABELS = ["Tel", "N° Pièce d'identité", "Date de naissance", "Date Expiration"];
+
+// rec fields: titre, nom, prenom, cinNumber, dateNaissance, lieuNaissance,
+// adresseCin, dateExpirationCin, telephone, operator, ville, adresse — all
+// already normalized/validated the same way the internal sheet/backup use.
+function buildOfficialFieldValues(rec) {
+  return {
+    "Type commerçant": "TPE",
+    "Raison sociale": "Personne Physique",
+    "Secteur Activité": "Epicier",
+    "Patente": "",
+    "Activité": "Commercant",
+    "Registre de commerce": "Sans",
+    "Centre d'immatr.": "Sans",
+    "Adresse du commerce": rec.adresse,
+    "ICE": "",
+    "Taxe professionnelle": "Sans",
+    "Identifiant fiscal": "Sans",
+    "Adresse courrier": "",
+    "Titre": rec.titre,
+    "Date de naissance": rec.dateNaissance,
+    "Nom": rec.nom,
+    "Prénom": rec.prenom,
+    "Tel": rec.telephone,
+    "Operateur": rec.operator,
+    "Email": "",
+    "Ville": rec.ville,
+    "Code postal": "",
+    "Lieu de naissance": rec.lieuNaissance,
+    // Written to every row matching this label — the sheet has "Nationalité"
+    // twice, and both must receive "MAR" (see getOfficialFieldRowMap).
+    "Nationalité": "MAR",
+    "Adresse": rec.adresseCin,
+    "RIB 1": "",
+    // Placeholder literal value — the real target sheet expects a numeric
+    // code (01-07), not the label, per the Integra spec. Left as "CIN" per
+    // explicit instruction until the real code is confirmed.
+    "Type pièce (CIN / Passeport / Carte Séjour)": "CIN",
+    "N° Pièce d'identité": rec.cinNumber,
+    "Date Expiration": rec.dateExpirationCin,
+  };
+}
+
+// Maps each non-empty column A label to every row number it appears on
+// (handles "Nationalité" appearing twice) so writes and the anchor-column
+// scan below both naturally cover duplicate labels without special-casing.
+function getOfficialFieldRowMap(sheet) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 1) return {};
+  var labelValues = sheet.getRange(1, 1, lastRow, 1).getValues();
+  var rowsByLabel = {};
+  labelValues.forEach(function (rowArr, i) {
+    var label = String(rowArr[0] || "").trim();
+    if (!label) return;
+    if (!rowsByLabel[label]) rowsByLabel[label] = [];
+    rowsByLabel[label].push(i + 1);
+  });
+  return rowsByLabel;
+}
+
+// Finds the first column at/after OFFICIAL_EXPORT_START_COLUMN where every
+// anchor-label row is empty. Reads each anchor row once across the full
+// scan width (a handful of range reads, not per-cell) rather than guessing
+// or hardcoding a column number.
+function findNextOfficialExportColumn(sheet, rowsByLabel) {
+  var anchorRows = OFFICIAL_EXPORT_ANCHOR_LABELS
+    .map(function (label) { return rowsByLabel[label] && rowsByLabel[label][0]; })
+    .filter(function (row) { return !!row; });
+
+  if (!anchorRows.length) {
+    throw new Error("Could not locate any anchor label in official sheet column A — check label text matches the template exactly");
+  }
+
+  var lastCol = sheet.getLastColumn();
+  var scanWidth = Math.max(lastCol - OFFICIAL_EXPORT_START_COLUMN + 2, 1);
+
+  var rowValues = anchorRows.map(function (row) {
+    return sheet.getRange(row, OFFICIAL_EXPORT_START_COLUMN, 1, scanWidth).getValues()[0];
+  });
+
+  for (var offset = 0; offset < scanWidth; offset++) {
+    var allEmpty = rowValues.every(function (values) {
+      var v = values[offset];
+      return v === "" || v === null || v === undefined;
+    });
+    if (allEmpty) return OFFICIAL_EXPORT_START_COLUMN + offset;
+  }
+  return OFFICIAL_EXPORT_START_COLUMN + scanWidth;
+}
+
+// Writes one Wafacash record into the next free column of the given sheet
+// (either the main "TPE Personne Phisique" tab or a daily tab — both share
+// the same A-E label layout and the same F-onward export convention).
+// Sheet-agnostic and unlocked: callers are responsible for locking. Throws
+// on any failure (missing label, etc.) before writing anything.
+function writeOfficialRecordToSheet(sheet, wafacashId, rec) {
+  var rowsByLabel = getOfficialFieldRowMap(sheet);
+  var fieldValues = buildOfficialFieldValues(rec);
+
+  // Fail before writing anything if this sheet's labels don't match what we
+  // expect — a partial export is worse than a clean failure.
+  var missingLabels = Object.keys(fieldValues).filter(function (label) {
+    return !rowsByLabel[label];
+  });
+  if (missingLabels.length) {
+    throw new Error("Sheet '" + sheet.getName() + "' is missing expected labels: " + missingLabels.join(", "));
+  }
+
+  var targetColumn = findNextOfficialExportColumn(sheet, rowsByLabel);
+
+  Object.keys(fieldValues).forEach(function (label) {
+    var value = fieldValues[label];
+    var forceText = OFFICIAL_EXPORT_TEXT_LABELS.indexOf(label) !== -1;
+    rowsByLabel[label].forEach(function (row) {
+      var range = sheet.getRange(row, targetColumn);
+      if (forceText) {
+        range.setNumberFormat("@").setValue("'" + value);
+      } else {
+        range.setValue(value);
+      }
+    });
+  });
+
+  Logger.log("official export success — wafacash_id=" + wafacashId + " sheet=" + sheet.getName() + " column=" + targetColumn);
+}
+
+// Returns today's daily export tab (spreadsheet-timezone "yyyy-MM-dd"),
+// creating it if needed by copying only the spec columns (A through the
+// column right before OFFICIAL_EXPORT_START_COLUMN — i.e. A-E) from the
+// main tab: values, formatting, and column widths. Exported-record columns
+// (F onward) on the main tab are never copied. Caller must hold the lock —
+// this checks-then-creates and would race without it.
+function getOrCreateDailyOfficialSheet(officialSpreadsheet, mainSheet) {
+  var timezone = officialSpreadsheet.getSpreadsheetTimeZone();
+  var dateKey = Utilities.formatDate(new Date(), timezone, "yyyy-MM-dd");
+
+  var dailySheet = officialSpreadsheet.getSheetByName(dateKey);
+  if (dailySheet) return dailySheet;
+
+  dailySheet = officialSpreadsheet.insertSheet(dateKey);
+
+  var specColumnCount = OFFICIAL_EXPORT_START_COLUMN - 1; // columns 1..(F-1) = A-E
+  var lastRow = mainSheet.getLastRow();
+  if (lastRow > 0 && specColumnCount > 0) {
+    var sourceRange = mainSheet.getRange(1, 1, lastRow, specColumnCount);
+    var targetRange = dailySheet.getRange(1, 1, lastRow, specColumnCount);
+
+    // Values are copied via getValues()/setValues() rather than
+    // Range.copyTo(): copyTo() can silently skip rows hidden by an active
+    // filter/FilterView on the source sheet when copying across sheets — it
+    // only copies the currently-visible rows, not the full absolute range.
+    // That is exactly what caused a live daily-tab creation to drop several
+    // spec rows (Type commerçant, Patente, ICE, ...) whenever a filter was
+    // active on the main tab, which writeOfficialRecordToSheet's
+    // missing-label check then correctly caught as a failed export.
+    // getValues()/setValues() always operate on the full underlying grid
+    // regardless of filter/hidden-row state, so every spec row is copied
+    // every time — and this never reads or modifies the main tab's filter,
+    // so the user's filter is left exactly as it was.
+    targetRange.setValues(sourceRange.getValues());
+
+    // Formatting is applied as a best-effort secondary step via copyTo(); if
+    // an active filter also causes this to only copy formatting from
+    // visible rows, that's an acceptable limitation — the labels/values
+    // above are already guaranteed complete, and data correctness takes
+    // priority over appearance here.
+    sourceRange.copyTo(targetRange, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+
+    for (var col = 1; col <= specColumnCount; col++) {
+      dailySheet.setColumnWidth(col, mainSheet.getColumnWidth(col));
+    }
+  }
+
+  return dailySheet;
+}
+
+// Exports one Wafacash record to BOTH the main "TPE Personne Phisique" tab
+// and today's daily tab. Throws (with a combined "main: ...; daily: ..."
+// message) unless both writes succeed — callers must never let this
+// propagate into the Wafacash creation response; see the call site in
+// handleCreateWafacash, which never fails creation because of this.
+function exportWafacashToOfficialSheet(wafacashId, rec) {
+  var officialSpreadsheet = SpreadsheetApp.openById(OFFICIAL_SPREADSHEET_ID);
+  var mainSheet = officialSpreadsheet.getSheetByName(OFFICIAL_TPE_SHEET_NAME);
+  if (!mainSheet) {
+    throw new Error("Official sheet tab not found: " + OFFICIAL_TPE_SHEET_NAME);
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var mainError = "";
+    var dailyError = "";
+
+    try {
+      writeOfficialRecordToSheet(mainSheet, wafacashId, rec);
+    } catch (mainErr) {
+      mainError = String(mainErr.message || mainErr);
+      Logger.log("official export (main) failed — wafacash_id=" + wafacashId + " error=" + mainError);
+    }
+
+    try {
+      var dailySheet = getOrCreateDailyOfficialSheet(officialSpreadsheet, mainSheet);
+      writeOfficialRecordToSheet(dailySheet, wafacashId, rec);
+    } catch (dailyErr) {
+      dailyError = String(dailyErr.message || dailyErr);
+      Logger.log("official export (daily) failed — wafacash_id=" + wafacashId + " error=" + dailyError);
+    }
+
+    if (mainError || dailyError) {
+      throw new Error(
+        "main: " + (mainError || "success") + "; daily: " + (dailyError || "success")
+      );
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Records the outcome of an official-export attempt on the internal
+// Wafacash row. Column-safe migration via ensureColumnExists, same pattern
+// as every other Wafacash column added so far.
+function markOfficialExportResult(sheet, rowNumber, status, errorMessage) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var statusCol = ensureColumnExists(sheet, "official_export_status", "operation_id");
+    var exportedAtCol = ensureColumnExists(sheet, "official_exported_at", "official_export_status");
+    var errorCol = ensureColumnExists(sheet, "official_export_error", "official_exported_at");
+    sheet.getRange(rowNumber, statusCol).setValue(status);
+    sheet.getRange(rowNumber, exportedAtCol).setValue(formatDate(new Date()));
+    sheet.getRange(rowNumber, errorCol).setValue(errorMessage);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
 }
@@ -1753,10 +2184,17 @@ function getOrCreateWafacashSheet() {
     sheet.appendRow([
       "created_at",
       "wafacash_id",
+      "titre",
       "nom",
       "prenom",
+      "cin_number",
+      "date_naissance",
+      "lieu_naissance",
+      "adresse_cin",
+      "date_expiration_cin",
       "telephone",
       "operator",
+      "ville",
       "adresse",
       "latitude",
       "longitude",

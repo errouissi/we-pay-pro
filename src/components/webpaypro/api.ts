@@ -1,5 +1,5 @@
 // Replace this with your deployed Google Apps Script Web App URL.
-export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxTNjUIJVtC4JIrghqDdLsKP7InogQQbenTWkboSqTAzGfUlP9uYFeHkdj9yqX9tJ053w/exec";
+export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbznBtMMKZxMnLVrLLPc6VslSVufkfHQASPsov1qMVS3CxX1ZyhQTqg8e5t76i2bKGHFmA/exec";
 
 export type LoggedUser = {
   user_id: string;
@@ -46,9 +46,16 @@ export type AgentRow = {
 export type WafacashRow = {
   created_at: string;
   wafacash_id: string;
+  titre: string;
   nom: string;
   prenom: string;
+  cin_number: string;
+  date_naissance: string;
+  lieu_naissance: string;
+  adresse_cin: string;
+  date_expiration_cin: string;
   telephone: string;
+  ville: string;
   adresse: string;
   operator: string;
   latitude: string;
@@ -165,9 +172,16 @@ export async function getAgents(
 export async function createWafacash(
   user: LoggedUser,
   data: {
+    titre?: string;
     nom: string;
     prenom: string;
+    cinNumber?: string;
+    dateNaissance?: string;
+    lieuNaissance?: string;
+    adresseCin?: string;
+    dateExpirationCin?: string;
     telephone: string;
+    ville?: string;
     adresse: string;
     operator: string;
     latitude: number;
